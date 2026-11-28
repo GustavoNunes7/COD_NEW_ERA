@@ -113,8 +113,8 @@ function init(canvas, opts = {}) {
   }
   const dustGeometry = new BufferGeometry();
   dustGeometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  dustGeometry.setAttribute('aSize', new (awaitImportFloat32BufferAttribute())(sizes, 1));
-  dustGeometry.setAttribute('aSeed', new (awaitImportFloat32BufferAttribute())(seeds, 1));
+  dustGeometry.setAttribute('aSize', new Float32BufferAttribute(sizes, 1));
+  dustGeometry.setAttribute('aSeed', new Float32BufferAttribute(seeds, 1));
   const dustMaterial = new ShaderMaterial({
     vertexShader: dustVS, fragmentShader: dustFS, transparent: true, depthWrite: false,
     blending: AdditiveBlending,
