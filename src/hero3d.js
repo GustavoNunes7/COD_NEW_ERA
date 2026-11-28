@@ -11,77 +11,93 @@ import {
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
-/* Nuvem 3D sólida: união suave de esferas (campo de distância) -> malha fechada e contínua */
-const CLOUD_BLOBS = [
-  [-1.2, -0.4, 0.0, 0.55], [-0.45, -0.45, 0.05, 0.6], [0.4, -0.45, -0.05, 0.6], [1.15, -0.4, 0.0, 0.55],
-  [-1.7, -0.05, 0.0, 0.45], [1.75, -0.05, 0.0, 0.45],
-  [-1.2, 0.4, 0.05, 0.52], [1.2, 0.4, 0.05, 0.55],
-  [-0.75, 0.72, 0.0, 0.58], [0.8, 0.7, 0.0, 0.62], [0.0, 1.0, 0.0, 0.68],
-  [-0.4, -0.1, 0.3, 0.5], [0.45, -0.12, 0.3, 0.5], [0.0, 0.1, 0.0, 0.8],
-];
-const CLOUD_FLAT = new Float64Array(CLOUD_BLOBS.flat());
-function cloudSdf(x, y, z) {
-  const B = CLOUD_FLAT, K = 0.13;
-  let d = 0;
-  for (let i = 0, n = B.length; i < n; i += 4) {
-    const dx = x - B[i], dy = y - B[i + 1], dz = (z - B[i + 2]) * 1.17647;
-    const s = Math.sqrt(dx * dx + dy * dy + dz * dz) - B[i + 3];
-    if (i === 0) { d = s; continue; }
-    const h = Math.max(K - Math.abs(d - s), 0) / K; // união suave (smin polinomial)
-    d = (d < s ? d : s) - h * h * K * 0.25;
-  }
-  // base inferior larga e achatada (max suave com um plano)
-  const p = y + 0.92, k2 = 0.16, h2 = Math.max(k2 - Math.abs(-d - p), 0) / k2;
-  return -((-d < p ? -d : p) - h2 * h2 * k2 * 0.25);
+/* Nuvem 3D: contorno de ícone clássico de nuvem (poucas curvas grandes, base reta) "inflado" em volume liso.
+   Corpo único e fechado: face frontal + face traseira unidas no contorno, sem esferas nem fitas. */
+function cloudSdf(x, y) { // distância assinada do contorno (negativa dentro), união suave de 3 arcos + base
+  const bx = Math.abs(x) - 1.07, by = Math.abs(y + 0.52); // caixa arredondada (meia-largura 1.55, raio .48)
+  const base = Math.hypot(Math.max(bx, 0), Math.max(by, 0)) + Math.min(Math.max(bx, by), 0) - 0.48;
+  const K = 0.16;
+  const sm = (a, b) => { const h = Math.max(K - Math.abs(a - b), 0) / K; return Math.min(a, b) - h * h * K * 0.25; };
+  let d = base;
+  d = sm(d, Math.hypot(x + 1.0, y - 0.08) - 0.66);   // arco esquerdo
+  d = sm(d, Math.hypot(x + 0.02, y - 0.56) - 0.95);  // arco central (maior)
+  d = sm(d, Math.hypot(x - 1.02, y - 0.04) - 0.72);  // arco direito
+  return d;
+}
+function cloudHeight(dd, x, y) { // meia-espessura: borda arredondada + abaulado suave (saturação exponencial, sem degraus)
+  const T = 0.5;
+  const s = 1 - Math.exp(-dd * 2.4), q = 1 - s;
+  const fall = Math.max(1 - 0.5 * ((x / 1.9) * (x / 1.9) + ((y - 0.25) / 1.4) * ((y - 0.25) / 1.4)), 0.25);
+  return T * Math.sqrt(Math.max(1 - q * q, 0)) + 0.2 * s * s * fall;
 }
 function srgbToLin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
 function cloudBuild(lite) {
-  const nu = lite ? 72 : 120, nv = lite ? 44 : 76;
-  const pos = new Float32Array((nu + 1) * (nv + 1) * 3), nor = new Float32Array(pos.length), col = new Float32Array(pos.length);
-  const idx = [];
-  // paleta (sRGB -> linear): vermelho escuro -> vermelho vivo -> vermelho claro
-  const pal = [[0.36, 0.0, 0.04], [0.72, 0.03, 0.08], [0.93, 0.1, 0.14], [1.0, 0.34, 0.36]].map((c) => c.map(srgbToLin));
-  const oy = 0.05, e = 0.006;
+  const nu = lite ? 120 : 200, K = lite ? 22 : 34, cy = -0.1;
+  const rim = new Float32Array(nu);
+  for (let i = 0; i < nu; i++) { // raio do contorno em cada direção (sphere tracing 2D a partir do centro)
+    const a = (i / nu) * Math.PI * 2, dx = Math.cos(a), dy = Math.sin(a);
+    let t = 0;
+    for (let s = 0; s < 120; s++) {
+      const d = cloudSdf(dx * t, cy + dy * t);
+      if (d > -1e-5) break;
+      t += Math.max(-d * 0.9, 1e-4);
+    }
+    rim[i] = t;
+  }
+  const rings = (2 * K - 1) * nu + 2, pos = new Float32Array(rings * 3), col = new Float32Array(rings * 3), idx = [];
+  const pal = [[0.26, 0.0, 0.03], [0.6, 0.0, 0.05], [0.88, 0.02, 0.07], [1.0, 0.14, 0.15]].map((c) => c.map(srgbToLin));
   let n = 0;
-  for (let j = 0; j <= nv; j++) {
-    const th = (j / nv) * Math.PI, st = Math.sin(th), ct = Math.cos(th);
-    for (let i = 0; i <= nu; i++, n++) {
-      const ph = (i / nu) * Math.PI * 2;
-      // direções esticadas em X: amostragem mais densa nas laterais da nuvem (que é larga)
-      let dx = st * Math.cos(ph) * 1.8, dy = ct, dz = st * Math.sin(ph);
-      const dl = Math.hypot(dx, dy, dz); dx /= dl; dy /= dl; dz /= dl;
-      let t = 0;
-      for (let s = 0; s < 90; s++) { // sphere tracing a partir do interior
-        const d = cloudSdf(dx * t, oy + dy * t, dz * t);
-        if (d > -2e-4) break;
-        t += Math.max(-d * 0.8, 0.003);
-        if (t > 5) break;
-      }
-      const x = dx * t, y = oy + dy * t, z = dz * t;
-      let gx = cloudSdf(x + e, y, z) - cloudSdf(x - e, y, z), gy = cloudSdf(x, y + e, z) - cloudSdf(x, y - e, z), gz = cloudSdf(x, y, z + e) - cloudSdf(x, y, z - e);
-      const gl = Math.hypot(gx, gy, gz) || 1; gx /= gl; gy /= gl; gz /= gl;
-      pos[n * 3] = x; pos[n * 3 + 1] = y; pos[n * 3 + 2] = z;
-      nor[n * 3] = gx; nor[n * 3 + 1] = gy; nor[n * 3 + 2] = gz;
-      // variação de cor: claro no topo/frente, escuro na base e no verso
-      let u = (y + 0.95) / 2.55 + gy * 0.18 + gz * 0.1;
-      u = Math.min(1, Math.max(0, u)) * 3;
-      const k = Math.min(2, Math.floor(u)), f = u - k, a = pal[k], b = pal[k + 1];
-      col[n * 3] = a[0] + (b[0] - a[0]) * f; col[n * 3 + 1] = a[1] + (b[1] - a[1]) * f; col[n * 3 + 2] = a[2] + (b[2] - a[2]) * f;
+  const put = (x, y, z) => {
+    pos[n * 3] = x; pos[n * 3 + 1] = y; pos[n * 3 + 2] = z;
+    let u = (y + 1.0) / 2.5 + z * 0.12; u = Math.min(1, Math.max(0, u)) * 3; // claro no topo/frente, escuro na base/verso
+    const k = Math.min(2, Math.floor(u)), f = u - k, a = pal[k], b = pal[k + 1];
+    col[n * 3] = a[0] + (b[0] - a[0]) * f; col[n * 3 + 1] = a[1] + (b[1] - a[1]) * f; col[n * 3 + 2] = a[2] + (b[2] - a[2]) * f;
+    return n++;
+  };
+  // contorno como polilinha: profundidade = distância real até a borda (campo suave, sem vales entre os arcos)
+  const ox = new Float32Array(nu), oy = new Float32Array(nu);
+  for (let i = 0; i < nu; i++) { const a = (i / nu) * Math.PI * 2; ox[i] = Math.cos(a) * rim[i]; oy[i] = cy + Math.sin(a) * rim[i]; }
+  const depth = (x, y) => {
+    let m = 1e9;
+    for (let i = 0; i < nu; i++) {
+      const j = (i + 1) % nu, ex = ox[j] - ox[i], ey = oy[j] - oy[i];
+      const u = Math.min(1, Math.max(0, ((x - ox[i]) * ex + (y - oy[i]) * ey) / (ex * ex + ey * ey + 1e-12)));
+      const dx = x - ox[i] - ex * u, dy = y - oy[i] - ey * u, d2 = dx * dx + dy * dy;
+      if (d2 < m) m = d2;
+    }
+    return Math.sqrt(m);
+  };
+  const ringAt = (k) => { // anel k (1..K); anel K = contorno (compartilhado pela frente e pelo verso)
+    const rho = Math.sin((k / K) * Math.PI / 2), f = [], b = [];
+    for (let i = 0; i < nu; i++) {
+      const a = (i / nu) * Math.PI * 2, r = rim[i] * rho, x = Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      const h = k === K ? 0 : cloudHeight(depth(x, y), x, y);
+      f.push(put(x, y, h)); b.push(k === K ? f[i] : put(x, y, -h));
+    }
+    return [f, b];
+  };
+  const hc = cloudHeight(depth(0, cy), 0, cy);
+  const cF = put(0, cy, hc);
+  const cB = put(0, cy, -hc);
+  const F = [null], B = [null];
+  for (let k = 1; k <= K; k++) { const r = ringAt(k); F[k] = r[0]; B[k] = r[1]; }
+  for (let i = 0; i < nu; i++) {
+    const j = (i + 1) % nu;
+    idx.push(cF, F[1][i], F[1][j]); idx.push(cB, B[1][j], B[1][i]);
+    for (let k = 1; k < K; k++) {
+      let a = F[k][i], b = F[k][j], c = F[k + 1][i], d = F[k + 1][j]; idx.push(a, c, b, b, c, d);
+      a = B[k][i]; b = B[k][j]; c = B[k + 1][i]; d = B[k + 1][j]; idx.push(a, b, c, b, d, c);
     }
   }
-  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
-    const a = j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1;
-    idx.push(a, b, c, b, d, c);
-  }
-  return { pos, nor, col, idx };
+  return { pos, col, idx };
 }
 function cloudGeometry(lite) {
   const m = cloudBuild(lite);
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(m.pos, 3));
-  g.setAttribute('normal', new Float32BufferAttribute(m.nor, 3));
   g.setAttribute('color', new Float32BufferAttribute(m.col, 3));
   g.setIndex(m.idx);
+  g.computeVertexNormals(); // vértices compartilhados e sem emenda: normais contínuas e suaves
   return g;
 }
 
@@ -127,7 +143,7 @@ function init(canvas, opts = {}) {
 
   const pmrem = new PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 1.0;
+  scene.environmentIntensity = 0.6;
 
   scene.add(new AmbientLight(0xffffff, 0.15));
   const key = new PointLight(0xffe8e4, 60, 14, 2); key.position.set(-2.6, 2.4, 3.4); scene.add(key);
@@ -135,13 +151,13 @@ function init(canvas, opts = {}) {
 
   // vidro/plástico polido: cor por vértice (claro -> escuro) + verniz transparente + reflexos do ambiente
   const mat = new MeshPhysicalMaterial({
-    color: 0xffffff, vertexColors: true, metalness: 0.0, roughness: 0.16,
-    clearcoat: 1, clearcoatRoughness: 0.04, reflectivity: 0.7, envMapIntensity: 1.1,
-    emissive: new Color('#4a0008'), emissiveIntensity: 0.55,
+    color: 0xffffff, vertexColors: true, metalness: 0.0, roughness: 0.14,
+    clearcoat: 1, clearcoatRoughness: 0.03, reflectivity: 0.5, envMapIntensity: 0.7,
+    emissive: new Color('#7a0010'), emissiveIntensity: 0.45,
   });
   const g = new Group();
   const cloud = new Mesh(cloudGeometry(lite), mat);
-  cloud.scale.setScalar(0.9); cloud.position.y = 0.1;
+  cloud.scale.setScalar(0.86); cloud.position.y = 0.1;
   g.add(cloud);
   g.rotation.set(0.12, -0.35, 0);
   scene.add(g);
@@ -183,7 +199,7 @@ function init(canvas, opts = {}) {
     // em telas estreitas afasta a câmera para a nuvem caber inteira
     camera.position.z = w / h < 0.8 ? 10.2 : w / h < 1.2 ? 8.4 : 7.2;
     const wide = w / h > 1.25;
-    baseX = wide ? 1.75 : 0; baseY = wide ? 0.7 : (w / h < 0.8 ? 2.35 : 0.9); baseS = wide ? 0.78 : (w / h < 0.8 ? 0.6 : 0.8);
+    baseX = wide ? 1.75 : 0; baseY = wide ? 0.7 : (w / h < 0.8 ? 2.35 : 0.9); baseS = wide ? 0.78 : (w / h < 0.8 ? 0.5 : 0.8);
     camera.updateProjectionMatrix();
   }
   const ro = new ResizeObserver(resize); ro.observe(canvas); resize();
@@ -204,7 +220,7 @@ function init(canvas, opts = {}) {
     g.rotation.x = 0.12 + mouse.y * 0.25 + (reduced ? 0 : Math.cos(t * 0.3) * 0.06);
     g.position.y = baseY + float - scrollP * 0.8;
     g.position.x = baseX;
-    cloud.scale.setScalar(0.9 * (1 + (reduced ? 0 : Math.sin(t * 0.9) * 0.012)));
+    cloud.scale.setScalar(0.86 * (1 + (reduced ? 0 : Math.sin(t * 0.9) * 0.012)));
     g.scale.setScalar(baseS * (1 - scrollP * 0.25));
     dust.rotation.y = t * 0.02 + mouse.x * 0.08;
     dust.rotation.x = mouse.y * 0.05;
