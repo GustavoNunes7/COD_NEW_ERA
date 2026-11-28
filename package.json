@@ -5,7 +5,7 @@
   "description": "Site da COD New Era — HTML/CSS/JS estático com hero 3D (Three.js).",
   "scripts": {
     "dev": "npx serve .",
-    "build:3d": "esbuild src/hero3d.js --bundle --minify --format=esm --target=es2019 --outfile=js/hero3d-cloud.bundle.js"
+    "build:3d": "esbuild src/hero3d.js --bundle --minify --format=iife --target=es2019 --outfile=js/hero3d.js"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",
