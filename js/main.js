@@ -161,9 +161,6 @@
       for (var i = 0; i < words.length; i++) words[i].classList.toggle("on", i < upto);
     }
 
-    if (hero3d && hero) {
-      hero3d.setScroll(clamp(y / (hero.offsetHeight || 1), 0, 1));
-    }
     ticking = false;
   }
   window.addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
@@ -215,32 +212,7 @@
     });
   }
 
-  /* ---------- Hero 3D (carregamento tardio, com fallback leve) ---------- */
-  function webglOK() {
-    try {
-      var c = document.createElement("canvas");
-      return !!(window.WebGLRenderingContext && (c.getContext("webgl2") || c.getContext("webgl")));
-    } catch (e) { return false; }
-  }
-  var canvas = $("#heroCanvas");
-  var saveData = navigator.connection && navigator.connection.saveData;
-  if (canvas && hero && !reduced && !saveData && webglOK()) {
-    var lite = window.innerWidth < 760 || (navigator.deviceMemory && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
-    var loadHero = function () {
-      var s = document.createElement("script");
-      s.src = "./js/hero3d.js";
-      s.onload = function () {
-        try {
-          hero3d = window.CODHero && window.CODHero.init(canvas, { lite: lite, reduced: reduced });
-          if (hero3d) hero.classList.add("has-3d"), doc.classList.add("has-3d");
-        } catch (e) { hero3d = null; }
-      };
-      document.head.appendChild(s);
-    };
-    var go = function () { (window.requestIdleCallback || function (f) { setTimeout(f, 300); })(loadHero, { timeout: 1500 }); };
-    if (document.readyState === "complete") go(); else window.addEventListener("load", go, { once: true });
-  }
-
+  /* ---------- Hero: imagem estática com animação CSS ------------------- */
   /* ---------- Contato: copiar e-mail ----------------------------------- */
   $$("[data-copy]").forEach(function (btn) {
     btn.addEventListener("click", function () {
